@@ -47,44 +47,69 @@ El dataset utilizado contiene múltiples columnas que describen detalladamente c
 
 Para la lectura y carga del archivo CSV, se utiliza la librería *Tototoshi CSV* en Scala. A continuación, se muestra un fragmento de código que realiza la apertura y procesamiento del archivo:
 
-```scala
-import com.github.tototoshi.csv._
 
-val rutaCsv = "data/peliculas_completas.csv"
 
-// Lectura del archivo CSV
-implicit val csvFormat: DefaultCSVFormat = new DefaultCSVFormat {
-  override val delimiter = ';' // Define el separador de los datos
-}
 
-val lector = CSVReader.open(new File(rutaCsv))
-val datos = lector.allWithHeaders()
-```
 
 ## Métodos de Inserción en la Base de Datos
+Para empeza utilizaremos la creación de nuestras tablas dependiendo de nuestro modelo ya analizado anteriormente 
+```scala
+val collection = tablaCollection(dm8).distinctBy(_._1)
 
-Para la inserción de datos en la base de datos, se emplean procedimientos optimizados con *MySQL* y *Scala*. Se utilizan consultas parametrizadas para evitar problemas de seguridad y mejorar el rendimiento. Un ejemplo de inserción es:
+val pelicula = tablaPelicula(dm8).distinctBy(_._1)
 
-```sql
-INSERT INTO pelicula (id, titulo, anio, genero) VALUES (?, ?, ?, ?);
+val genero = tablaGenero(dm8).distinctBy(_._1)
+val pelicula_genero = tablaPeliculaGenero(dm8).distinctBy(x => (x._1, x._2))
+
+val idioma = tablaLanguages(dm8).distinctBy(_._1)
+val pelicula_idioma = tablaPeliculaIdioma(dm8).distinctBy(x => (x._1, x._2))
+
+val pais = tablaCountries(dm8).distinctBy(_._1)
+val pelicula_pais = tablaPeliculaPais(dm8).distinctBy(x => (x._1, x._2))
+
+val productora = tablaCompanies(dm8).distinctBy(_._1)
+val pelicula_productora = tablaPeliculaProductora(dm8).distinctBy(x => (x._1, x._2))
+
+val empleado = tablaEmpleado(dm8).distinctBy(x => x._1)
+val job_depart = tablaJobDepart(dm8).distinctBy(x => x._1)
+val pelicula_empleado = tablaPeliculaEmpleado(dm8).distinctBy(x => (x._1, x._2))
+
+val actor = tablaActor(dm8).distinctBy(x => x._1)
+val pelicula_actor = tablaPeliculaCast(dm8).distinctBy(x => (x._1, x._2))
+
+val keyword = tablaKeywords(dm8).distinctBy(x => x._1)
+val pelicula_keyword = tablaPeliculaKeywords(dm8).distinctBy(x => (x._1, x._2))
+
+val usuario = tablaUsuario(dm8).distinctBy(x => x._1)
 ```
 
-En Scala, esta inserción se gestiona mediante un *batch processing* para mejorar la eficiencia:
+
+
+Además ocuparemos tambíen imports importantes cómo la libreria de Tototoshi
+
 
 ```scala
-val conexion = DriverManager.getConnection(url, usuario, contraseña)
-val consulta = "INSERT INTO pelicula (id, titulo, anio, genero) VALUES (?, ?, ?, ?)"
-val preparedStatement = conexion.prepareStatement(consulta)
+import com.github.tototoshi.csv._
+import java.io.File
 
-datos.foreach { fila =>
-  preparedStatement.setInt(1, fila("id").toInt)
-  preparedStatement.setString(2, fila("titulo"))
-  preparedStatement.setInt(3, fila("anio").toInt)
-  preparedStatement.setString(4, fila("genero"))
-  preparedStatement.addBatch()
+object LectorCSV {
+  def Lectura(): List[Map[String, String]] = {
+    implicit object MiFormato extends DefaultCSVFormat {
+      override val delimiter: Char = ';'
+    }
+
+    val pathMoviesBIG: String = "D:\\yeped\\Escritorio\\pi_movies_complete.csv"
+    // val pathMoviesBIG: String = "D:\\yeped\\Escritorio\\pi_movies_small.csv"
+    
+    val reader = CSVReader.open(new File(pathMoviesBIG))
+    val dataMap: List[Map[String, String]] = reader.allWithHeaders()
+    
+    // dataMap.foreach(println)
+    
+    dataMap
+  }
 }
 
-preparedStatement.executeBatch()
 ```
 
 ## Análisis Exploratorio de Datos (EDA)
@@ -93,26 +118,58 @@ El *Exploratory Data Analysis (EDA)* permite comprender la distribución y tende
 
 Ejemplo de análisis de valores nulos:
 
-```python
-import pandas as pd
+## Funciones de Limpieza 
 
-# Carga del dataset
-df = pd.read_csv('peliculas_completas.csv', delimiter=';')
+```scala
+ def trimeador(dataMap: List[Map[String, String]]): List[Map[String, String]] = {
+    val dataLimpia = dataMap.map { mapa =>
+      mapa.map (
+        (llave, valor) => (llave, valor.trim)
+      )
+    }
+    dataLimpia
+  }
 
-# Conteo de valores nulos
-print(df.isnull().sum())
+  def nulleador(dataMap: List[Map[String, String]]): List[Map[String, String]] = {
+    val dataLimpia = dataMap.map { mapa =>
+      mapa.map(
+        (llave, valor) =>  if (valor.isEmpty) (llave, "NULL") else (llave, valor)
+      )
+    }
+    dataLimpia
+  }
+
+
+  def eliminarRepetidos( columna: String,dataMap: List[Map[String, String]]): List[Map[String, String]] = {
+
+    val dataLimpia = dataMap.groupBy(_.get(columna)).values.map(_.head).toList
+    dataLimpia
 ```
 
-Gráficos de distribución de ingresos:
+## Limpiador De Datos JSON
 
-```python
-import matplotlib.pyplot as plt
 
-df['revenue'].hist(bins=50)
-plt.title("Distribución de Ingresos")
-plt.xlabel("Ingresos")
-plt.ylabel("Frecuencia")
-plt.show()
+## Conexion Al DataBase
+
+```scala
+import PobladorFINAL.escapeSQL
+import doobie.*
+import doobie.implicits.{toSqlInterpolator, *}
+import cats.*
+import cats.effect.*
+import cats.implicits.*
+import cats.effect.unsafe.implicits.global
+
+object ConstructorBD {
+  def construir(): Unit = {
+    val xa = Transactor.fromDriverManager[IO](
+      driver = "com.mysql.cj.jdbc.Driver", // JDBC driver
+      url = "jdbc:mysql://localhost:3306",//      /practicaprografunc", // URL de conexión
+      user = "root", // Nombre de la base de datos
+      password = "935475", // Password
+      logHandler = None // Manejo de la información de Log
+    )
+    val x = crear().transact(xa).unsafeRunSync()
 ```
 
 ## Herramientas Utilizadas
